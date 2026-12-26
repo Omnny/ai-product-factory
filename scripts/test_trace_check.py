@@ -897,6 +897,69 @@ class TraceCheckTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
             self.assertEqual(list(root.glob("*.md")), [path])
 
+    def test_links_must_be_complete_and_impact_must_fail_closed(self):
+        path = "factory/design/ARCH-001-cli.md"
+        for value in ("DES-02", "DES-002, DES-02", "DES-002 trailing", "DES-999", "none, DES-002", ""):
+            with self.subTest(value=value):
+                files = dict(VALID)
+                files[path] += f"- **Dependencies:** {value}\n"
+                code, result = self.run_check(files, "--gate", "design")
+                self.assertEqual(code, 1)
+                self.assertIn("Dependencies", self.messages(result))
+                code, result = self.run_check(files, "--impact", "DES-002")
+                self.assertEqual(code, 1)
+                self.assertIsNone(result["minimum_suite"])
+                self.assertIn("Dependencies", self.messages(result))
+        files = dict(VALID)
+        files[path] += "- **Dependencies:** none <!-- DES-002 -->\n"
+        code, result = self.run_check(files, "--impact", "DES-002")
+        self.assertEqual((code, result["minimum_suite"]), (0, "fast"))
+        self.assertNotIn("src/cli.py", result["impact"]["code"])
+
+    def test_duplicate_requirement_fields_and_formatted_links(self):
+        for name in ("Statement", "EARS"):
+            files = self.changed(REQS, "### SCN-001", f"- **{name}:** Other\n### SCN-001")
+            code, result = self.run_check(files, "--gate", "requirements")
+            self.assertEqual(code, 1)
+            self.assertIn(f"Duplicate {name}", self.messages(result))
+        files = self.changed(REQS, "UC-001, US-001", "**UC-001**, **US-001**")
+        self.assertEqual(self.run_check(files)[0], 0)
+
+    def test_component_scope_never_hides_missing_upstream(self):
+        files = self.changed("factory/design/ARCH-002-calculator.md", "- **Refines:** ARCH-002, IF-001", "")
+        code, result = self.run_check(files, "--gate", "design", "--scope", "ARCH-001")
+        self.assertEqual(code, 1)
+        self.assertIn("DES-002 has no 'Refines'", self.messages(result))
+        files = dict(VALID)
+        files["factory/verification/unit/specs.md"] += "### UT-003: Unowned\n"
+        code, result = self.run_check(files, "--gate", "unit", "--phase", "specify", "--scope", "ARCH-001")
+        self.assertEqual(code, 1)
+        self.assertIn("UT-003 has no 'Verifies'", self.messages(result))
+
+    def test_interface_needs_endpoints_and_design_realization(self):
+        path = "factory/architecture/architecture.md"
+        for endpoints in ("ARCH-001", "ARCH-001, ARCH-001"):
+            files = self.changed(path, "ARCH-001, ARCH-002", endpoints)
+            self.assertEqual(self.run_check(files, "--gate", "architecture")[0], 1)
+        files = self.changed("factory/design/ARCH-002-calculator.md", "ARCH-002, IF-001", "ARCH-002")
+        code, result = self.run_check(files, "--gate", "design")
+        self.assertEqual(code, 1)
+        self.assertIn("IF-001", self.messages(result))
+
+    def test_interface_regression_before_design_keeps_related_acceptance(self):
+        path = "factory/architecture/architecture.md"
+        files = self.changed(path, "### IF-002", "- Satisfies: REQ-002\n### IF-002")
+        files[REQS] += ("### REQ-002: Signed\n- Source: CON-001\n- EARS: ubiquitous\n"
+                        "- Statement: The interface shall accept signed operands.\n")
+        files["factory/acceptance/acceptance-tests.md"] += "### AT-002: Signed\n- Verifies: REQ-002\n"
+        files = {k: v for k, v in files.items() if k in {
+            path, REQS, "factory/concept/concept.md", "factory/acceptance/acceptance-tests.md"}}
+        code, result = self.run_check(files, "--impact", "IF-001")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["minimum_suite"], "slow")
+        self.assertEqual(result["regression"]["AT"], ["AT-001", "AT-002"])
+        self.assertNotIn("AT", result["impact"])
+
 
 if __name__ == "__main__":
     unittest.main()

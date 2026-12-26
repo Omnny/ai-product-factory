@@ -134,6 +134,7 @@ class Issue:
 class Model:
     root: Path
     items: dict[str, Item] = field(default_factory=dict)
+    link_errors: list[Issue] = field(default_factory=list)
     issues: list[Issue] = field(default_factory=list)
     duplicates: list[tuple[str, str]] = field(default_factory=list)
     implements: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))  # id -> files
@@ -253,10 +254,19 @@ def parse_markdown(model: Model, path: Path) -> None:
         if not fld:
             continue
         name, value = fld.group(1), fld.group(2)
+        loc = f"{current.path}:{lineno}"
+        stage = TYPES[current.prefix][0]
         if name in LINK_FIELDS:
-            for target in ID_RE.findall(value):
-                if target not in current.links[name]:
+            if name == "Dependencies" and value.strip().lower() == "none":
+                continue
+            for token in value.split(","):
+                target = token.strip().strip("*")
+                if not ID_RE.fullmatch(target):
+                    model.link_errors.append(Issue(stage, f"{current.id} malformed {name} ID: {token!r}", loc))
+                elif target not in current.links[name]:
                     current.links[name].append(target)
+        elif name in {"EARS", "Statement"} and name in current.fields:
+            model.issues.append(Issue(stage, f"Duplicate {name} for {current.id}", loc))
         else:
             current.fields.setdefault(name, value.strip())
 
@@ -312,18 +322,11 @@ def where(item: Item) -> str:
     return f"{item.path}:{item.line}"
 
 
-def check(model: Model, gate: str = "acceptance", phase: str = "execute") -> list[Issue]:
-    issues = list(model.issues)
-    add = issues.append
+def graph_issues(model: Model) -> list[Issue]:
+    """Validate existing nodes and edges even when downstream work is still pending."""
+    issues = list(model.link_errors)
     items = model.items
-    rev = model.children()
-
-    def live_children(item_id: str, prefixes: set[str], fld: str | None = None) -> list[str]:
-        return [
-            c for c, f in rev.get(item_id, [])
-            if c.split("-")[0] in prefixes and not items[c].retired and (fld is None or f == fld)
-        ]
-
+    add = issues.append
     # --- structural checks, attributed to the stage of the defining item
     if not model.live("CON"):
         add(Issue("requirements", "No CON items in factory/concept/ (number concept goals as '### CON-001: ...')"))
@@ -355,7 +358,36 @@ def check(model: Model, gate: str = "acceptance", phase: str = "execute") -> lis
                 targets = [t for t in targets if t.split("-")[0] in need]
             if not targets:
                 extra = f" (at least one {sorted(need)})" if need else ""
-                add(Issue(stage, f"{item.id} has no '{fld}' link{extra}", where(item), item.id))
+                add(Issue(stage, f"{item.id} has no '{fld}' link{extra}", where(item)))
+
+    require_upstream("UC", "Source", "requirements")
+    require_upstream("US", "Source", "requirements")
+    require_upstream("REQ", "Source", "requirements")
+    require_upstream("SCN", "Covers", "requirements", need={"REQ"})
+    require_upstream("ARCH", "Satisfies", "architecture")
+    require_upstream("IF", "Between", "architecture", need={"ARCH"})
+    require_upstream("DES", "Refines", "design", need={"ARCH"})
+    for prefix in TEST_DIRS:
+        stage = TYPES[prefix][0]
+        require_upstream(prefix, "Verifies", stage)
+    for interface in model.live("IF"):
+        endpoints = {i for i in interface.links.get("Between", []) if i in items and not items[i].retired}
+        if len(endpoints) < 2:
+            add(Issue("architecture", f"{interface.id} needs two distinct live endpoints", where(interface)))
+    return issues
+
+
+def check(model: Model, gate: str = "acceptance", phase: str = "execute") -> list[Issue]:
+    issues = graph_issues(model) + model.issues
+    add = issues.append
+    items = model.items
+    rev = model.children()
+
+    def live_children(item_id: str, prefixes: set[str], fld: str | None = None) -> list[str]:
+        return [
+            c for c, f in rev.get(item_id, [])
+            if c.split("-")[0] in prefixes and not items[c].retired and (fld is None or f == fld)
+        ]
 
     def require_downstream(prefix: str, child_prefixes: set[str], stage: str, label: str) -> None:
         for item in model.live(prefix):
@@ -381,10 +413,6 @@ def check(model: Model, gate: str = "acceptance", phase: str = "execute") -> lis
     for item in model.live("UC"):
         if not reaches_req(item.id):
             add(Issue("requirements", f"{item.id} is not refined into any REQ (directly or via US)", where(item)))
-    require_upstream("UC", "Source", "requirements")
-    require_upstream("US", "Source", "requirements")
-    require_upstream("REQ", "Source", "requirements")
-    require_upstream("SCN", "Covers", "requirements", need={"REQ"})
     require_downstream("UC", {"SCN"}, "requirements", "covered by any SCN (Covers)")
     for item in model.live("REQ"):
         statement = item.fields.get("Statement", "")
@@ -406,17 +434,21 @@ def check(model: Model, gate: str = "acceptance", phase: str = "execute") -> lis
 
     # --- architecture
     require_downstream("REQ", {"ARCH", "IF"}, "architecture", "allocated to any ARCH/IF (Satisfies)")
-    require_upstream("ARCH", "Satisfies", "architecture")
-    require_upstream("IF", "Between", "architecture", need={"ARCH"})
 
     # --- design
     require_downstream("ARCH", {"DES"}, "design", "refined by any DES")
-    require_upstream("DES", "Refines", "design", need={"ARCH"})
+
+    for interface in model.live("IF"):
+        endpoints = set(interface.links.get("Between", []))
+        providers = live_children(interface.id, {"DES"}, "Refines")
+        if not any(endpoints.intersection(items[i].links.get("Refines", [])) for i in providers):
+            add(Issue("design", f"{interface.id} has no design realization at an endpoint",
+                      where(interface), interface.id))
 
     # --- implementation
     for item in model.live("DES"):
         if not model.implements.get(item.id):
-                add(Issue("implementation", f"{item.id} has no implementing code (@implements {item.id})", where(item), item.id))
+            add(Issue("implementation", f"{item.id} has no implementing code (@implements {item.id})", where(item), item.id))
     for tag_id, files in sorted(model.implements.items()):
         if tag_id not in items:
             add(Issue("implementation", f"@implements {tag_id} references an undefined item", ", ".join(files)))
@@ -430,7 +462,6 @@ def check(model: Model, gate: str = "acceptance", phase: str = "execute") -> lis
     # --- test cases at every right-side level: upstream link + automation in the right directory
     for prefix, level_dir in TEST_DIRS.items():
         stage = TYPES[prefix][0]
-        require_upstream(prefix, "Verifies", stage)
         for item in model.live(prefix):
             if phase == "execute" and not model.tests.get(item.id):
                 add(Issue(stage, f"{item.id} has no automated test (@test {item.id})", where(item), item.id))
@@ -542,6 +573,10 @@ def component_scope(model: Model, components: list[str]) -> set[str]:
     for case in model.items.values():
         if case.prefix == "UT" and selected.intersection(case.links.get("Verifies", [])):
             selected.add(case.id)
+    for interface in model.live("IF"):
+        owners = {i for i in interface.links.get("Between", []) if i.startswith("ARCH-")}
+        if owners.issubset(selected):
+            selected.add(interface.id)
     return selected
 
 
@@ -590,7 +625,11 @@ def regression_impact(model: Model, ids: list[str]) -> tuple[dict[str, list[str]
     owners = {t for i in affected if i in model.items and model.items[i].prefix == "DES"
               for t in model.items[i].links.get("Refines", []) if t.startswith("ARCH-") and t in model.items}
     owners.update(i for i in affected if i.startswith("ARCH-") and i in model.items)
-    interfaces = {i.id for i in model.live("IF") if owners.intersection(i.links.get("Between", []))}
+    changed_interfaces = {i.id for i in model.live("IF") if i.id in affected}
+    for interface in changed_interfaces:
+        owners.update(t for t in model.items[interface].links.get("Between", [])
+                      if t.startswith("ARCH-") and t in model.items and not model.items[t].retired)
+    interfaces = changed_interfaces | {i.id for i in model.live("IF") if owners.intersection(i.links.get("Between", []))}
     requirements = {t for i in owners | interfaces for t in model.items[i].links.get("Satisfies", [])}
     candidates = impact(model, sorted(affected | owners | interfaces | requirements))
     tests = {i for values in candidates.values() for i in values if i in model.items
@@ -793,14 +832,24 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.impact:
         unknown = [i for i in args.impact if i not in model.items]
+        problems = graph_issues(model)
+        if unknown or problems:
+            if args.json:
+                print(json.dumps({"ids": args.impact, "unknown": unknown, "impact": {}, "regression": {},
+                                  "minimum_suite": None, "errors": [i.__dict__ for i in problems]}, indent=2))
+            else:
+                if unknown:
+                    print(f"Unknown IDs: {', '.join(unknown)}")
+                for problem in problems:
+                    print(f"ERROR   {problem.render()}")
+                print("Cannot recommend a suite until trace links are valid.")
+            return 1
         result = impact(model, args.impact)
         regression, suite = regression_impact(model, args.impact)
         if args.json:
             print(json.dumps({"ids": args.impact, "unknown": unknown, "impact": result,
                               "regression": regression, "minimum_suite": suite}, indent=2))
         else:
-            if unknown:
-                print(f"Unknown IDs: {', '.join(unknown)}")
             print(f"Downstream impact of {', '.join(args.impact)}:")
             for key, values in result.items():
                 print(f"  {key}: {', '.join(values)}")
@@ -810,7 +859,7 @@ def main(argv: list[str] | None = None) -> int:
             for key, values in regression.items():
                 print(f"  {key}: {', '.join(values)}")
             print(f"Minimum suite from graph: {suite} (public/shared behavior or the accumulation budget may require slow)")
-        return 1 if unknown else 0
+        return 0
 
     issues = check(model, args.gate, args.phase)
     scope = component_scope(model, args.scope) if args.scope else None

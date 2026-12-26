@@ -21,7 +21,7 @@ Your paired verification stage is **Integration Testing**: the Integration Test 
 - Work order scope: usually **one ARCH component**
 
 ## Outputs (per DES item, using `templates/design.md`)
-- `Refines`: the ARCH (and any IF it realizes)
+- `Refines`: the ARCH and every IF this unit realizes. Each interface needs a realizing DES at a declared component endpoint
 - Responsibility (one sentence)
 - Public signature(s) in the target language, with types
 - Inputs and outputs: types, valid ranges, formats, units; how null and empty values are handled

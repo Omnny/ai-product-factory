@@ -82,7 +82,7 @@ An item starts with a level 2–4 heading that begins with its ID. Its link fiel
   2. The rejection response contains code AUTH_EXPIRED and no user data.
 ```
 
-Link fields accept comma-separated IDs, with or without bold: `- **Satisfies:** REQ-001, REQ-004` or `- Satisfies: REQ-001`.
+Link fields accept complete comma-separated IDs, with or without bold. Write `none` for an empty Dependencies list or omit it. Put explanatory prose outside link fields. Repeated Statement and EARS fields fail. Examples include `- **Satisfies:** REQ-001, REQ-004` or `- Satisfies: REQ-001`.
 
 ### Code
 
@@ -113,8 +113,8 @@ The test *case* (in `factory/verification/<level>/` or `factory/acceptance/`) de
 | Gate | Checks added at this gate |
 |---|---|
 | `requirements` | At least one `CON` exists. No duplicate IDs. All links resolve to defined IDs of an allowed type. Every `CON` leads to at least one `REQ` (directly or through `UC`/`US`). Every `UC` has a `Source`, is refined into at least one `REQ` (directly or through `US`), and is covered by at least one `SCN`. Every `US` has a `Source` and at least one `REQ`. Every `REQ` has a `Source` and a `Statement` in valid EARS syntax with exactly one "shall", matching its declared `EARS` pattern ([`ears.md`](ears.md)). Every `SCN` covers at least one `REQ` |
-| `architecture` | Every `REQ` is satisfied by at least one `ARCH`/`IF`. Every `ARCH` has `Satisfies`. Every `IF` has `Between` with at least one `ARCH` |
-| `design` | Every `ARCH` is refined by at least one `DES`. Every `DES` refines at least one `ARCH` |
+| `architecture` | Every `REQ` is satisfied by at least one `ARCH`/`IF`. Every `ARCH` has `Satisfies`. Every `IF` has at least two distinct live endpoints including an `ARCH` |
+| `design` | Every `ARCH` is refined by at least one `DES`. Every `DES` refines at least one `ARCH`. Each `IF` must have a realizing `DES` at an endpoint via `Refines` |
 | `implementation` | Every `DES` is implemented by code. Every `@implements` tag resolves. No untagged source files |
 | `unit` | Every `DES` (implemented unit) has a `UT` |
 | `integration` | Every internal `IF` (between two components) has an `IT`. Every component with two or more `DES` has an `IT` verifying one of its units or interfaces |
@@ -127,12 +127,12 @@ Problems found at stages *beyond* the requested gate are reported as warnings, n
 
 Other modes:
 
-- `--impact <ID> [<ID> ...]` follows refinement links and declared `Dependencies` to find downstream artifacts and callers. The JSON output contains `impact`, the artifacts that may need revision; `regression`, a conservative set of tests to run again, including component system tests and related acceptance tests; and `minimum_suite`. Extending verification to those tests does not automatically invalidate upstream specifications. Dependency impact across components and direct changes to the concept, requirements, architecture, or interfaces require the slow suite. Public or shared behavior and the accumulation budget may also require it. A suggestion to use the fast suite does not make evidence from higher levels current.
+- `--impact <ID> [<ID> ...]` follows refinement links and declared `Dependencies` to find downstream artifacts and callers. Unknown IDs or malformed graph edges return a nonzero exit and a null `minimum_suite`. Repair them before selecting tests. Missing downstream work is allowed. A changed interface seeds verification from its allocated requirements and component endpoints even before design exists. The JSON output contains `impact`, the artifacts that may need revision; `regression`, a conservative set of tests to run again, including component system tests and related acceptance tests; and `minimum_suite`. Extending verification to those tests does not automatically invalidate upstream specifications. Dependency impact across components and direct changes to the concept, requirements, architecture, or interfaces require the slow suite. Public or shared behavior and the accumulation budget may also require it. A suggestion to use the fast suite does not make evidence from higher levels current.
 - `--matrix PATH` writes the full bidirectional matrix (default `factory/trace/matrix.md` at the `acceptance` gate). Use `--no-matrix` for read-only validation, including resume. Only the orchestrator generates the shared matrix during a run. Use a new path within the workspace outside source, tests, scripts, templates and factory inputs. Generation preserves unrelated files, edited matrices and older matrices without a digest. Review and move those aside or select a new path. Writes replace a generated file atomically.
 - Select only one operation among `--gate`, `--impact` and `--baseline`.
 - `--json` produces machine-readable output for automation.
 - `--phase specify --gate <unit|integration|system|acceptance>` checks the inputs from the paired left-side stage and the requested test cases. It does not require code, automation, coverage, or verdicts. Other test levels do not block this check, and it does not generate an acceptance matrix.
-- `--scope ARCH-001 [ARCH-002 ...]` provides an intermediate component check at design, implementation, or unit. Only missing coverage for other components is reported as a warning. Duplicate IDs, invalid tags, source files without traceability, and upstream errors still block the check. A global gate always uses the default execute mode without a scope restriction.
+- `--scope ARCH-001 [ARCH-002 ...]` provides an intermediate component check at design, implementation, or unit. Only missing downstream coverage outside the selected components is reported as a warning. Missing ownership or verification links remain errors. Shared interface realization is checked once all its component endpoints are in scope. Duplicate IDs, invalid tags, source files without traceability, and upstream errors still block the check. A global gate always uses the default execute mode without a scope restriction.
 - `--baseline <commit> --paths <literal repository-relative paths> --json` compares committed, staged, unstaged, deleted or renamed, and non-ignored untracked files against Git. The check is read-only and reports failure if references or paths are missing. Store the exact owned paths with every baseline. Passing the trace check alone cannot establish that a baseline is unchanged.
 
 ## What traceability does not prove

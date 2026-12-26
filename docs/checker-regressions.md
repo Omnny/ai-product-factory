@@ -27,3 +27,18 @@ validation, and the isolated input collision probe replaced requirements.
 `test_interrupted_matrix_write_is_atomic` showed writes bypassed atomic
 replacement. The checker now validates options and destinations, verifies
 generated content and publishes a completed file. All 68 tests passed.
+
+## Graph integrity, scope and interface regression
+
+On adc2079, `test_links_must_be_complete_and_impact_must_fail_closed`
+found that partial or invalid dependency lists could produce a suite choice.
+`test_duplicate_requirement_fields_and_formatted_links` exposed first-value
+wins. `test_component_scope_never_hides_missing_upstream` found that a
+missing owner was treated as a different owner. The checker now validates
+whole tokens and singleton fields and limits scoping to downstream coverage.
+`test_interface_needs_endpoints_and_design_realization` and
+`test_interface_regression_before_design_keeps_related_acceptance` exposed
+an incomplete interface and missing AT candidates. Interface checks now
+require distinct endpoints and design realization. Changed interfaces
+supply both endpoint and requirement links for regression. All 73 tests
+passed, including early specification and pending sibling controls.
