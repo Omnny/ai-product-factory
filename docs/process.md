@@ -142,7 +142,7 @@ Escalations are written to `factory/questions.md` and shown to the human togethe
 
 ## Resume and baseline integrity
 
-For each aggregate, component, and specification checkpoint, store the commit and the literal paths it owns. At startup, compare each record with `trace_check --baseline <commit> --paths <paths> --json`, then run the highest closed global trace gate if one exists. Valid trace links cannot reveal a change in behavior if the tags stay the same. Compare differences with approved CRs and the starting snapshots of active work orders. Preserve unexplained changes for review. Keep ID reservations and pending verification when a run is interrupted. An unknown Git reference or a missing path record blocks dependent work until it has been reconciled.
+For each aggregate, component, and specification checkpoint, store the commit and the literal paths it owns. At startup, compare each record with `trace_check --baseline <commit> --paths <paths> --json`, then run the highest closed global trace gate with `--no-matrix` if one exists. Valid trace links cannot reveal a change in behavior if the tags stay the same. Compare differences with approved CRs and the starting snapshots of active work orders. Preserve unexplained changes for review. Keep ID reservations and pending verification when a run is interrupted. An unknown Git reference or a missing path record blocks dependent work until it has been reconciled.
 
 ## Persistent memory and recall
 

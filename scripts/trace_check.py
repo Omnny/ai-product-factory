@@ -17,6 +17,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import os
+import tempfile
 import json
 import re
 import subprocess
@@ -50,9 +53,8 @@ LINK_FIELDS = {f for _, _, links in TYPES.values() for f in links}
 TEST_DIRS = {"UT": "unit", "IT": "integration", "ST": "system", "AT": "acceptance"}
 ACCEPTING_VERDICTS = {"accepted", "waived"}
 VERDICTS = ACCEPTING_VERDICTS | {"rejected"}
-VERDICT_ROW_RE = re.compile(
-    r"^\|\s*\**((?:CON|REQ)-\d{3,})\**\s*\|\s*\**\s*([A-Za-z]+)\s*\**\s*\|([^|]*)\|(.*)$"
-)
+REPORT = "factory/acceptance/acceptance-report.md"
+VERDICT_HEADER = ["Item", "Verdict", "Evidence", "Notes"]
 
 CODE_EXTS = {
     ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".kts",
@@ -132,6 +134,7 @@ class Issue:
 class Model:
     root: Path
     items: dict[str, Item] = field(default_factory=dict)
+    issues: list[Issue] = field(default_factory=list)
     duplicates: list[tuple[str, str]] = field(default_factory=list)
     implements: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))  # id -> files
     tests: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))  # id -> files
@@ -164,30 +167,67 @@ def rel(root: Path, p: Path) -> str:
     return p.relative_to(root).as_posix()
 
 
-def parse_markdown(model: Model, path: Path, collect_verdicts: bool = False) -> None:
+def visible_lines(path: Path):
+    """Keep original line numbers. Neither examples nor HTML comments supply evidence."""
+    fence = None
+    in_comment = False
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if fence:
+            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+                fence = None
+            continue
+        if not in_comment:
+            marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+            if marker:
+                fence = marker.group(1)
+                yield lineno, ""
+                continue
+        visible = []
+        while line:
+            if in_comment:
+                _, end, line = line.partition("-->")
+                in_comment = not end
+            else:
+                part, start, line = line.partition("<!--")
+                visible.append(part)
+                in_comment = bool(start)
+        yield lineno, " ".join(visible)
+
+
+def read_verdicts(model: Model, lines: list[tuple[int, str]]) -> None:
+    header_seen = False
+    state = "outside"
+    for lineno, line in lines:
+        row = line.strip()
+        loc = f"{REPORT}:{lineno}"
+        if not row.startswith("|"):
+            state = "outside"
+            continue
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", row[1:].removesuffix("|"))]
+        if cells[:2] == VERDICT_HEADER[:2]:
+            if cells != VERDICT_HEADER or header_seen:
+                model.issues.append(Issue("acceptance", "Invalid or duplicate verdict table header", loc))
+            header_seen = True
+            state = "separator"
+        elif state == "separator":
+            if len(cells) != 4 or not all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+                model.issues.append(Issue("acceptance", "Invalid verdict table separator", loc))
+            state = "rows"
+        elif state == "rows":
+            item_id = cells[0].strip("*")
+            if len(cells) != 4 or not re.fullmatch(r"(?:CON|REQ)-\d{3,}", item_id):
+                model.issues.append(Issue("acceptance", "Invalid verdict row (expected four cells)", loc))
+                continue
+            model.verdicts[item_id].append((cells[1].strip("*").lower(), ID_RE.findall(cells[2]), loc))
+
+
+def parse_markdown(model: Model, path: Path) -> None:
     current: Item | None = None
     current_level = 0
-    in_fence = False
-    in_comment = False
-    for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        if in_comment or stripped.startswith("<!--"):
-            in_comment = "-->" not in stripped
-            continue
-        if collect_verdicts:
-            row = VERDICT_ROW_RE.match(stripped)
-            if row:
-                evidence = ID_RE.findall(row.group(3))
-                model.verdicts[row.group(1)].append(
-                    (row.group(2).lower(), evidence, f"{rel(model.root, path)}:{lineno}")
-                )
-                continue
-
+    lines = list(visible_lines(path))
+    if rel(model.root, path) == REPORT and not path.is_symlink():
+        read_verdicts(model, lines)
+    for lineno, line in lines:
         heading = HEADING_RE.match(line)
         if heading:
             level = len(heading.group(1))
@@ -242,7 +282,7 @@ def load(root: Path) -> Model:
     for directory in sorted({stage_dir for _, stage_dir, _ in TYPES.values()}):
         for p in iter_files(factory / directory):
             if p.suffix == ".md":
-                parse_markdown(model, p, collect_verdicts=directory == "acceptance")
+                parse_markdown(model, p)
 
     for p in iter_files(root / "src"):
         if p.suffix not in CODE_EXTS:
@@ -273,7 +313,7 @@ def where(item: Item) -> str:
 
 
 def check(model: Model, gate: str = "acceptance", phase: str = "execute") -> list[Issue]:
-    issues: list[Issue] = []
+    issues = list(model.issues)
     add = issues.append
     items = model.items
     rev = model.children()
@@ -661,13 +701,49 @@ def matrix(model: Model, issues: list[Issue], gate: str) -> str:
     return "\n".join(out)
 
 
+def matrix_bytes(content: str) -> bytes:
+    body = content.encode("utf-8")
+    return body + f"\n<!-- generated digest {hashlib.sha256(body).hexdigest()} -->\n".encode()
+
+
+def write_matrix(root: Path, name: str, content: str) -> None:
+    path = root / name
+    target = path.resolve()
+    if path.is_symlink() or not target.is_relative_to(root):
+        raise ValueError("Choose a matrix path inside the workspace without symlinks")
+    parts = tuple(p.casefold() for p in target.relative_to(root).parts)
+    if (not parts or parts[0] in {".git", ".cursor", "src", "tests", "scripts", "templates"}
+            or (parts[0] == "factory" and parts[:2] != ("factory", "trace"))):
+        raise ValueError(f"Matrix cannot overwrite a factory input: {name}")
+
+    original = target.read_bytes() if target.exists() else None
+    if original is not None:
+        body, _, _ = original.rpartition(b"\n<!-- generated digest ")
+        if not body.startswith(b"# Traceability Matrix\n") or matrix_bytes(body.decode()) != original:
+            raise ValueError(f"Preserving existing file or edited matrix: {name}. Review it or choose a new path.")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+        tmp = Path(output.name)
+    try:
+        tmp.write_bytes(matrix_bytes(content))
+        if original is None:
+            os.link(tmp, target)  # Never clobber a file created during generation.
+        else:
+            if target.is_symlink() or target.read_bytes() != original:
+                raise ValueError(f"Matrix changed during generation: {name}")
+            os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 # --------------------------------------------------------------------------- cli
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="V-model traceability checker")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
-    parser.add_argument("--gate", choices=GATES, default="acceptance")
+    parser.add_argument("--gate", choices=GATES)
     parser.add_argument("--phase", choices=["specify", "execute"], default="execute")
     parser.add_argument("--scope", nargs="+", metavar="ARCH-ID",
                         help="intermediate component check at design, implementation, or unit; never closes a global gate")
@@ -677,7 +753,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--matrix", nargs="?", const="factory/trace/matrix.md", metavar="PATH",
                         help="write the matrix (default path factory/trace/matrix.md; implied by --gate acceptance)")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--no-matrix", action="store_true", help="read-only trace validation on resume")
     args = parser.parse_args(argv)
+    if args.gate and (args.impact or args.baseline is not None):
+        parser.error("--gate cannot be combined with --impact or --baseline")
+    if args.no_matrix and args.matrix is not None:
+        parser.error("--no-matrix cannot be combined with --matrix")
+    if args.baseline == "" or args.matrix == "":
+        parser.error("empty baseline or matrix argument")
+    args.gate = args.gate or "acceptance"
 
     root = args.root.resolve()
     if args.baseline:
@@ -733,10 +817,14 @@ def main(argv: list[str] | None = None) -> int:
     errors, warnings = partition_issues(issues, args.gate, scope)
 
     matrix_path = args.matrix or ("factory/trace/matrix.md" if args.gate == "acceptance" and args.phase == "execute" else None)
+    if args.no_matrix:
+        matrix_path = None
     if matrix_path:
-        target = (root / matrix_path) if not Path(matrix_path).is_absolute() else Path(matrix_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(matrix(model, issues, args.gate), encoding="utf-8")
+        try:
+            write_matrix(root, matrix_path, matrix(model, issues, args.gate))
+        except (OSError, ValueError, RuntimeError) as exc:
+            errors.append(Issue(args.gate, f"Cannot write matrix: {exc}", matrix_path))
+            matrix_path = None
 
     counts = {p: len(model.live(p)) for p in TYPES}
     if args.json:

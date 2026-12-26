@@ -830,6 +830,73 @@ class TraceCheckTest(unittest.TestCase):
     def test_mixed_baseline(self):
         self.invalid("--baseline", "HEAD", "--paths", "src", "--impact", "DES-001")
 
+    def test_only_canonical_verdict_table_counts(self):
+        report = "factory/acceptance/acceptance-report.md"
+        files = dict(VALID)
+        files["factory/acceptance/archive.md"] = files.pop(report)
+        code, result = self.run_check(files)
+        self.assertEqual(code, 1)
+        self.assertIn("has no verdict", self.messages(result))
+        files[report] = VALID[report]
+        self.assertEqual(self.run_check(files)[0], 0)
+        for old, new in [
+            ("Evidence | Notes", "Notes | Evidence"),
+            ("|---|---|---|---|", "|---|---|"),
+            ("| AT-001, ST-001 |", "| <!-- AT-001 --> |"),
+            ("| AT-001, ST-001 |", "| <!--\nAT-001\n--> |"),
+            ("| AC1 ok |", "| AC1 | extra |"),
+            ("| CON-001 | accepted", "| CON-001 | rejected | | |\n\n| CON-001 | accepted"),
+        ]:
+            with self.subTest(new=new):
+                self.assertEqual(self.run_check(self.changed(report, old, new))[0], 1)
+        self.assertEqual(self.run_check(self.changed(report, "AC1 ok", r"left \| right"))[0], 0)
+
+    def test_refuse_mixed_cli_modes(self):
+        for flags in [("--gate", "acceptance", "--impact", "REQ-001"),
+                      ("--gate", "design", "--baseline", "HEAD", "--paths", "src"),
+                      ("--no-matrix", "--matrix")]:
+            with self.subTest(flags=flags):
+                self.invalid(*flags)
+
+    def test_matrix_protects_input_and_preserves_edits(self):
+        root = self.build(VALID)
+        matrix = root / "factory/trace/matrix.md"
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            def run(*flags):
+                return trace_check.main(["--root", str(root), *flags])
+            self.assertEqual(run("--no-matrix"), 0)
+            self.assertFalse(matrix.exists())
+            for name in [REQS, "factory/trace/../requirements/requirements.md", "tests/unit/new.py"]:
+                with self.subTest(path=name):
+                    self.assertNotEqual(run("--matrix", name), 0)
+            self.assertEqual((root / REQS).read_text(), VALID[REQS])
+            self.assertFalse((root / "tests/unit/new.py").exists())
+            matrix.parent.mkdir(exist_ok=True)
+            matrix.symlink_to(root / REQS)
+            self.assertNotEqual(run(), 0)
+            self.assertEqual((root / REQS).read_text(), VALID[REQS])
+            matrix.unlink()
+            self.assertEqual(run(), 0)
+            self.assertEqual(run(), 0)
+            matrix.write_text(matrix.read_text() + "Notes from reviewer")
+            self.assertNotEqual(run(), 0)
+            self.assertTrue(matrix.read_text().endswith("Notes from reviewer"))
+            self.assertEqual(run("--no-matrix"), 0)
+
+    def test_interrupted_matrix_write_is_atomic(self):
+        from unittest.mock import patch
+        root = self.build(VALID)
+        path = root / "report.md"
+        with redirect_stdout(io.StringIO()):
+            args = ["--root", str(root), "--matrix", "report.md"]
+            self.assertEqual(trace_check.main(args), 0)
+            before = path.read_bytes()
+            (root / REQS).write_text("")
+            with patch("os.replace", side_effect=OSError("interrupted")):
+                self.assertEqual(trace_check.main(args), 1)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(list(root.glob("*.md")), [path])
+
 
 if __name__ == "__main__":
     unittest.main()

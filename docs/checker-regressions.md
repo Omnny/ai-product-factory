@@ -15,3 +15,15 @@ matrix failure and invalid option combinations. The extended suite passed
 64 tests and detected all 24 changes in the same focused experiment. This
 sample measures those specific changes only. CI runs explicit discovery and
 rejects an empty suite, since default discovery at the root found no tests.
+
+## Verdict provenance and matrix safety
+
+On ac20536, `test_only_canonical_verdict_table_counts` accepted a moved
+report because every acceptance document supplied rows. The header and
+visible cells of the current report now determine evidence.
+`test_refuse_mixed_cli_modes` found that impact skipped an explicit gate.
+`test_matrix_protects_input_and_preserves_edits` exposed missing read-only
+validation, and the isolated input collision probe replaced requirements.
+`test_interrupted_matrix_write_is_atomic` showed writes bypassed atomic
+replacement. The checker now validates options and destinations, verifies
+generated content and publishes a completed file. All 68 tests passed.

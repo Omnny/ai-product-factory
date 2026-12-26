@@ -20,7 +20,7 @@ Traceability means that every element can be followed from the concept down to c
 | `ST` | System test case (System Testing ↔ Architecture) | `factory/verification/system/` | `Verifies` | `ARCH`, `IF`, `SCN` |
 | `AT` | Acceptance test case (Acceptance ↔ Requirements) | `factory/acceptance/` | `Verifies` | `REQ` |
 
-Acceptance **verdicts** are not items. They are rows in the verdict table of `factory/acceptance/acceptance-report.md`, one per `CON` and `REQ`:
+Acceptance **verdicts** are not items. They are rows in the verdict table of `factory/acceptance/acceptance-report.md`, one per `CON` and `REQ`. Use exactly one table with the four headings below in this order. Escape literal pipes in cells with a backslash. HTML comments, fenced examples and archived reports cannot supply verdicts.
 
 ```markdown
 | Item | Verdict | Evidence | Notes |
@@ -128,7 +128,8 @@ Problems found at stages *beyond* the requested gate are reported as warnings, n
 Other modes:
 
 - `--impact <ID> [<ID> ...]` follows refinement links and declared `Dependencies` to find downstream artifacts and callers. The JSON output contains `impact`, the artifacts that may need revision; `regression`, a conservative set of tests to run again, including component system tests and related acceptance tests; and `minimum_suite`. Extending verification to those tests does not automatically invalidate upstream specifications. Dependency impact across components and direct changes to the concept, requirements, architecture, or interfaces require the slow suite. Public or shared behavior and the accumulation budget may also require it. A suggestion to use the fast suite does not make evidence from higher levels current.
-- `--matrix PATH` writes the full bidirectional matrix (default `factory/trace/matrix.md` at the `acceptance` gate).
+- `--matrix PATH` writes the full bidirectional matrix (default `factory/trace/matrix.md` at the `acceptance` gate). Use `--no-matrix` for read-only validation, including resume. Only the orchestrator generates the shared matrix during a run. Use a new path within the workspace outside source, tests, scripts, templates and factory inputs. Generation preserves unrelated files, edited matrices and older matrices without a digest. Review and move those aside or select a new path. Writes replace a generated file atomically.
+- Select only one operation among `--gate`, `--impact` and `--baseline`.
 - `--json` produces machine-readable output for automation.
 - `--phase specify --gate <unit|integration|system|acceptance>` checks the inputs from the paired left-side stage and the requested test cases. It does not require code, automation, coverage, or verdicts. Other test levels do not block this check, and it does not generate an acceptance matrix.
 - `--scope ARCH-001 [ARCH-002 ...]` provides an intermediate component check at design, implementation, or unit. Only missing coverage for other components is reported as a warning. Duplicate IDs, invalid tags, source files without traceability, and upstream errors still block the check. A global gate always uses the default execute mode without a scope restriction.

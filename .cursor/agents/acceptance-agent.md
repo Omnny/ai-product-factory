@@ -55,7 +55,7 @@ Each case lists `Verifies: REQ-###`, preconditions, steps through public entry p
 5. **Exploratory check.** Use the product the way the concept's target user would, through its real entry points. Play each primary actor and walk their use cases, including at least one extension per use case. Note anything confusing, surprising, or inconsistent with the concept, even if no requirement covers it. Report these as findings (proposed CRs), not verdicts.
 6. **Open items.** List open defects by severity, assumptions never confirmed, coverage exclusions, waivers, and known limitations and residual risks.
 7. **Recommendation.** `accept` / `accept with conditions` / `reject`, with the reasons.
-8. Run `python3 scripts/trace_check.py --gate acceptance` (this also regenerates `factory/trace/matrix.md`). Put live, relevant test IDs in the Evidence cell itself; Notes do not count. Each accepted REQ must cite an AT that directly verifies it. Human waivers remain explicit recorded decisions.
+8. Run `python3 scripts/trace_check.py --gate acceptance --no-matrix` (the orchestrator owns matrix generation). Put live, relevant test IDs in the Evidence cell itself; Notes do not count. Each accepted REQ must cite an AT that directly verifies it. Human waivers remain explicit recorded decisions.
 
 ## Rules
 - Never read or edit `src/` or the design. Never weaken a test to pass.
