@@ -5,7 +5,7 @@ import json
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import trace_check
@@ -528,7 +528,6 @@ class TraceCheckTest(unittest.TestCase):
 
     def test_invalid_scope_phase_and_matrix_combinations_are_rejected(self):
         root = self.build(VALID)
-        from contextlib import redirect_stderr
         for args in (("--gate", "design", "--phase", "specify"),
                      ("--gate", "unit", "--scope", "ARCH-999"),
                      ("--gate", "acceptance", "--scope", "ARCH-001"),
@@ -724,6 +723,112 @@ class TraceCheckTest(unittest.TestCase):
                 code = trace_check.main(['--root', str(root), '--json', *args])
             self.assertEqual(code, 1)
             self.assertFalse(json.loads(buf.getvalue())['pass'])
+
+    # Isolate each rule so unrelated failures cannot mask a missing check.
+    def missing(self, gate, path, extra, expected):
+        files = dict(VALID)
+        files[path] += "\n" + extra + "\n"
+        code, result = self.run_check(files, "--gate", gate)
+        self.assertEqual((code, result["pass"]), (1, False))
+        self.assertEqual([e["message"] for e in result["errors"]], [expected])
+
+    def test_extra_arch(self):
+        self.missing(
+            "architecture",
+            "factory/architecture/architecture.md",
+            "### ARCH-003: Extra",
+            "ARCH-003 has no 'Satisfies' link",
+        )
+
+    def test_extra_des(self):
+        self.missing(
+            "design",
+            "factory/design/ARCH-001-cli.md",
+            "### DES-003: Extra\n- Refines: IF-001",
+            "DES-003 has no 'Refines' link (at least one ['ARCH'])",
+        )
+
+    def test_extra_req(self):
+        self.missing(
+            "requirements",
+            REQS,
+            "### REQ-002: Extra\n- EARS: ubiquitous\n- Statement: The product shall sum integers.",
+            "REQ-002 has no 'Source' link",
+        )
+
+    def test_missing_uc_source(self):
+        files = dict(VALID)
+        files[REQS] = (
+            files[REQS]
+            .replace("- **Source:** CON-001", "")
+            .replace("UC-001, US-001", "UC-001, US-001, CON-001")
+        )
+        code, result = self.run_check(files, "--gate", "requirements")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.messages(result), "UC-001 has no 'Source' link")
+
+    def test_extra_case(self):
+        files = dict(VALID)
+        files["factory/verification/unit/specs.md"] += "\n### UT-003: Unlinked\n"
+        code, result = self.run_check(files, "--gate", "unit", "--phase", "specify")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.messages(result), "UT-003 has no 'Verifies' link")
+
+    def test_illegal_field(self):
+        self.missing(
+            "design",
+            "factory/design/ARCH-001-cli.md",
+            "- Covers: REQ-001",
+            "DES-001 uses link field 'Covers', not allowed for DES",
+        )
+
+    def test_retired_code(self):
+        files = dict(VALID)
+        files["factory/design/ARCH-001-cli.md"] += "\n### DES-003 (retired): Legacy\n- Refines: ARCH-001\n"
+        files["src/new.py"] = "# @implements DES-003\n"
+        code, result = self.run_check(files, "--gate", "implementation")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.messages(result), "@implements DES-003: item is retired")
+
+    def test_non_test_tag(self):
+        self.missing(
+            "unit",
+            "tests/unit/test_units.py",
+            "# @test DES-001",
+            "@test DES-001: tag must reference a UT/IT/ST/AT case",
+        )
+
+    def test_direct_scenario_change(self):
+        code, result = self.run_check(VALID, "--impact", "SCN-001")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["minimum_suite"], "slow")
+
+    def test_matrix_failure(self):
+        root = self.build({k: v for k, v in VALID.items() if not k.endswith("acceptance-report.md")})
+        with redirect_stdout(io.StringIO()):
+            code = trace_check.main(["--root", str(root), "--gate", "acceptance"])
+        self.assertEqual(code, 1)
+        self.assertIn("Gate `acceptance`: **FAIL", (root / "factory/trace/matrix.md").read_text())
+
+    def invalid(self, *flags):
+        root = self.build(VALID)
+        with (
+            redirect_stderr(io.StringIO()),
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(SystemExit) as e,
+        ):
+            trace_check.main(["--root", str(root), *flags])
+        self.assertEqual(e.exception.code, 2)
+        self.assertFalse((root / "factory/trace/matrix.md").exists())
+
+    def test_paths_without_baseline(self):
+        self.invalid("--paths", "src")
+
+    def test_impact_matrix(self):
+        self.invalid("--impact", "DES-001", "--matrix")
+
+    def test_mixed_baseline(self):
+        self.invalid("--baseline", "HEAD", "--paths", "src", "--impact", "DES-001")
 
 
 if __name__ == "__main__":

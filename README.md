@@ -124,3 +124,22 @@ Global gates use the original execute checks without a scope restriction. At G4,
 The orchestrator calls the Memory Agent through the same work-order protocol as the stage agents. It creates the summary from available project records, then refreshes it after meaningful build milestones, decisions, verified fix evidence, and changes, and before handoff or acceptance. Pending memory work is recorded in `factory/state.yaml` and survives interruption.
 
 The summary stays condensed so that a new session can understand why the project exists, how it reached its current state, and which earlier failures matter now. Detailed history remains in the log, commits, decisions, defects, and test reports. Only the Memory Agent writes the summary during a run. The orchestrator checks its sources and passes allowed excerpts to other agents; the full memory can contain details that independent verifying agents must not read.
+
+## Testing the factory
+
+From the repository root, run the factory checks with Python 3.12 or 3.14.
+These tests use temporary projects and Git repositories. Product test commands
+are defined separately in the generated product's toolchain.
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+The Factory checks workflow rejects empty discovery and reports branch coverage
+on pushes and pull requests. To reproduce its coverage report locally, install
+`coverage==7.16.2` in your development environment and run
+
+```sh
+python3 -m coverage run --branch --include='*/scripts/trace_check.py' -m unittest discover -s scripts -p 'test_*.py'
+python3 -m coverage report --show-missing
+```

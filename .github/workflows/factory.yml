@@ -1,0 +1,24 @@
+name: Factory checks
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checker:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install coverage==7.16.2
+      - name: Discover and run factory tests
+        run: |
+          python -c "import unittest, sys; sys.exit(0 if unittest.defaultTestLoader.discover('scripts', 'test_*.py').countTestCases() else 'No factory tests collected')"
+          python -m coverage run --branch --include='*/scripts/trace_check.py' -m unittest discover -v -s scripts -p 'test_*.py'
+      - name: Report line and branch coverage
+        run: python -m coverage report --show-missing
