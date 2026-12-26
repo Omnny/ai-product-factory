@@ -19,6 +19,8 @@ Every agent builds, runs, and tests the product **only** through these commands.
 | Acceptance tests | `<cmd>` | Runs `tests/acceptance/` only, through the product's public entry points |
 | Fast suite | `<cmd>` | Default: the unit command. Much faster than the slow suite. List any in-process integration tests added to it, and any slow unit tests left out of it |
 | Slow suite | `<cmd>` | Fast suite, then integration, system, and acceptance, in that order. Before a level's initial execute order, missing automation is deferred, never marked passed; once automation exists, zero collected tests fails. G8 permits no deferrals. This is the regression run (`AGENTS.md`) |
+| Discovery and result export | `<cmd per aggregate gate>` | Adapt runner discovery and outcomes to the run format in `docs/traceability.md`. Include all levels through the gate and every parameter ID |
+| Verify execution | `python3 scripts/verify_run.py --gate <level> --run <run.json> --coverage <coverage.json>` | Use global unit branch coverage. Retain original runner output and the tested revision |
 | Run product | `<cmd>` | How a user starts it |
 | Mutation testing (optional) | `<cmd>` | |
 
@@ -28,6 +30,8 @@ Every agent builds, runs, and tests the product **only** through these commands.
 
 ## Conventions
 - Source layout: `src/<...>`
+- Additional language markers or reviewed static assets in `factory/architecture/trace-config.json` if needed
+- Runner export file, case ID extraction and coverage JSON conversion: `<paths and commands>`
 - Test naming: `<pattern>`
 - Tag comment style: `<e.g., # @implements DES-001 / // @test UT-001>`
 

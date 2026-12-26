@@ -42,3 +42,22 @@ an incomplete interface and missing AT candidates. Interface checks now
 require distinct endpoints and design realization. Changed interfaces
 supply both endpoint and requirement links for regression. All 73 tests
 passed, including early specification and pending sibling controls.
+
+## Inventory and execution
+
+On e0f1442, `test_source_inventory_and_exemption_reasons` found that an
+untagged .mts file, bare exemption, string and partial ID escaped detection.
+`test_tags_must_come_from_test_code` and
+`test_bad_tag_cannot_hide_beside_valid_tag` exposed documentation,
+fixtures and partial tags supplying automation. The scanner now uses
+comment markers, complete tokens and an explicit source inventory.
+`test_mixed_languages_and_reviewed_assets` exercises the new configuration.
+
+The comment-only fixture still passes structural trace checks but collects
+zero tests. `RunEvidenceTest` now demonstrates that it fails execution
+verification and checks parameterized cases, missing or skipped results,
+wrong file mappings, duplicate records and incomplete branch coverage.
+A temporary two-test Python project also passed the verifier with real
+unittest discovery and outcomes plus coverage.py branch JSON. All 86
+factory tests and 17 external audit targets passed. The checker suite
+detected all 24 selected changes again.

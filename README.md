@@ -125,6 +125,10 @@ The orchestrator calls the Memory Agent through the same work-order protocol as 
 
 The summary stays condensed so that a new session can understand why the project exists, how it reached its current state, and which earlier failures matter now. Detailed history remains in the log, commits, decisions, defects, and test reports. Only the Memory Agent writes the summary during a run. The orchestrator checks its sources and passes allowed excerpts to other agents; the full memory can contain details that independent verifying agents must not read.
 
+The trace checker verifies links. At aggregate execution gates, use
+[the runner verification command](docs/traceability.md#checking-product-test-results)
+to reconcile actual discovery, execution and unit coverage with those links.
+
 ## Testing the factory
 
 From the repository root, run the factory checks with Python 3.12 or 3.14.
@@ -140,6 +144,6 @@ on pushes and pull requests. To reproduce its coverage report locally, install
 `coverage==7.16.2` in your development environment and run
 
 ```sh
-python3 -m coverage run --branch --include='*/scripts/trace_check.py' -m unittest discover -s scripts -p 'test_*.py'
+python3 -m coverage run --branch --include='*/scripts/trace_check.py,*/scripts/verify_run.py' -m unittest discover -s scripts -p 'test_*.py'
 python3 -m coverage report --show-missing
 ```

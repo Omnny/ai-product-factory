@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
-import tempfile
+import io
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
+import tokenize
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,7 +61,7 @@ VERDICT_HEADER = ["Item", "Verdict", "Evidence", "Notes"]
 CODE_EXTS = {
     ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".kts",
     ".swift", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".scala", ".sh", ".sql",
-    ".vue", ".svelte", ".dart", ".m", ".ex", ".exs", ".lua",
+    ".mts", ".cts", ".vue", ".svelte", ".dart", ".m", ".ex", ".exs", ".lua",
 }
 SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target", ".git"}
 
@@ -67,10 +69,10 @@ ID_RE = re.compile(r"\b([A-Z]+-\d{3,})\b")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 ITEM_HEADING_RE = re.compile(r"^([A-Z]+-\d{3,})\b(.*)$")
 FIELD_RE = re.compile(r"^\s*[-*]\s+\**\s*([A-Za-z]+)\s*\**\s*:\s*\**\s*(.*)$")
-TAG_IDS = r"((?:[A-Z]+-\d{3,}[\s,]*)+)"
-IMPLEMENTS_RE = re.compile(r"@implements\s+" + TAG_IDS)
-TEST_TAG_RE = re.compile(r"@test\s+" + TAG_IDS)
-EXEMPT_RE = re.compile(r"@trace-exempt\b")
+TAG_LIST = re.compile(r"[A-Z]+-\d{3,}(?:(?:\s*,\s*|\s+)[A-Z]+-\d{3,})*")
+COMMENT_STYLES = dict.fromkeys(CODE_EXTS, "//")
+COMMENT_STYLES.update(dict.fromkeys((".py", ".rb", ".sh", ".ex", ".exs"), "#"))
+COMMENT_STYLES.update({".sql": "--", ".lua": "--"})
 
 # EARS: [Where <feature>,] [While <state>,] [When <trigger>, | If <condition>, then] the <system> shall <response>
 EARS_RE = re.compile(
@@ -140,7 +142,10 @@ class Model:
     implements: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))  # id -> files
     tests: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))  # id -> files
     orphan_files: list[str] = field(default_factory=list)
-    exempt_files: list[str] = field(default_factory=list)
+    source_files: list[str] = field(default_factory=list)
+    exempt_files: dict[str, str] = field(default_factory=dict)
+    assets: dict[str, str] = field(default_factory=dict)
+    unclassified_tests: list[str] = field(default_factory=list)
     # CON/REQ id -> [(verdict, evidence ids, location)] from verdict tables in factory/acceptance/
     verdicts: dict[str, list[tuple[str, list[str], str]]] = field(default_factory=lambda: defaultdict(list))
 
@@ -271,19 +276,111 @@ def parse_markdown(model: Model, path: Path) -> None:
             current.fields.setdefault(name, value.strip())
 
 
-def iter_files(base: Path):
+def iter_files(base: Path, *, include_hidden: bool = False):
     if not base.is_dir():
         return
-    for p in sorted(base.rglob("*")):
-        if p.is_file() and not any(part in SKIP_DIRS or part.startswith(".") for part in p.relative_to(base).parts):
-            yield p
+    for path in sorted(base.rglob("*")):
+        parts = path.relative_to(base).parts
+        if not path.is_file() or path.name in {".gitkeep", ".DS_Store"}:
+            continue
+        if any(part in SKIP_DIRS for part in parts[:-1]):
+            continue
+        if include_hidden or not any(part.startswith(".") for part in parts):
+            yield path
 
 
-def tag_ids(regex: re.Pattern, text: str) -> list[str]:
-    ids: list[str] = []
-    for m in regex.finditer(text):
-        ids.extend(ID_RE.findall(m.group(1)))
-    return ids
+def trace_config(model: Model) -> dict[str, str]:
+    path = model.root / "factory/architecture/trace-config.json"
+    if not path.exists():
+        return COMMENT_STYLES
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(config, dict) or set(config) - {"assets", "comment_styles"}:
+            raise ValueError("expected an object with assets and/or comment_styles")
+        extra = config.get("comment_styles", {})
+        assets = config.get("assets", {})
+        if not isinstance(extra, dict) or not isinstance(assets, dict):
+            raise ValueError("assets and comment_styles must be objects")
+        styles = COMMENT_STYLES.copy()
+        for ext, marker in extra.items():
+            if (not re.fullmatch(r"\.[a-z0-9]+", ext) or ext in styles
+                    or ext in {".md", ".txt", ".rst"} or marker not in ("#", "//", "--", ";", "%")):
+                raise ValueError(f"invalid extension or comment style: {ext}")
+            styles[ext] = marker
+        for name, reason in assets.items():
+            file = Path(name)
+            if (not name.startswith("src/") or ".." in file.parts or file.as_posix() != name
+                    or file.suffix.lower() in styles or not isinstance(reason, str) or not reason.strip()):
+                raise ValueError(f"expected a non-code asset path and reason: {name}")
+        model.assets = assets
+        return styles
+    except (OSError, ValueError) as exc:
+        model.issues.append(Issue("architecture", f"Invalid trace configuration: {exc}", rel(model.root, path)))
+        return COMMENT_STYLES
+
+
+def comments(text: str, suffix: str, marker: str):
+    if suffix == ".py":
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT:
+                yield token.start[0], token.string[1:].strip()
+        return
+    # For other toolchains only standalone line comments are supported.
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.lstrip()
+        if stripped.startswith(marker):
+            yield number, stripped[len(marker):].strip()
+
+
+def scan_code(model: Model, styles: dict[str, str], source: bool) -> None:
+    base = model.root / ("src" if source else "tests")
+    tag = "@implements" if source else "@test"
+    table = model.implements if source else model.tests
+    for path in iter_files(base, include_hidden=True):
+        name = rel(model.root, path)
+        parts = path.relative_to(base).parts
+        stage = "implementation" if source else (parts[0] if parts[0] in TEST_DIRS.values() else "unit")
+        suffix = path.suffix.lower()
+        if not source and (suffix not in styles or {"fixtures", "__fixtures__"}.intersection(parts[:-1])):
+            model.unclassified_tests.append(name)
+            continue
+        if source and name in model.assets:
+            continue
+        if path.is_symlink():
+            model.issues.append(Issue(stage, "Use a regular file for traceable code", name))
+            continue
+        if suffix not in styles:
+            if path.stat().st_size:
+                model.issues.append(Issue(stage, "Unclassified source file. Declare a comment style or asset", name))
+            continue
+        ids = set()
+        try:
+            text = path.read_text(encoding="utf-8")
+            if not text.strip():
+                continue
+            if source:
+                model.source_files.append(name)
+            for number, comment in comments(text, suffix, styles[suffix]):
+                if source and re.match(r"@trace-exempt\b", comment):
+                    reason = re.fullmatch(r"@trace-exempt\s+(.+)", comment)
+                    if reason:
+                        model.exempt_files[name] = reason[1]
+                    else:
+                        model.issues.append(Issue(stage, f"Missing exemption reason on line {number}", name))
+                if not comment.startswith(tag):
+                    continue
+                value = comment[len(tag):]
+                if not value.startswith((" ", "\t")) or not TAG_LIST.fullmatch(value.strip()):
+                    model.issues.append(Issue(stage, f"Malformed {tag} on line {number}", name))
+                    continue
+                ids.update(ID_RE.findall(value))
+        except (OSError, UnicodeError, tokenize.TokenError, SyntaxError) as exc:
+            model.issues.append(Issue(stage, f"Cannot scan tags: {exc}", name))
+            continue
+        for item_id in sorted(ids):
+            table[item_id].append(name)
+        if source and not ids and name not in model.exempt_files:
+            model.orphan_files.append(name)
 
 
 def load(root: Path) -> Model:
@@ -294,24 +391,9 @@ def load(root: Path) -> Model:
             if p.suffix == ".md":
                 parse_markdown(model, p)
 
-    for p in iter_files(root / "src"):
-        if p.suffix not in CODE_EXTS:
-            continue
-        text = p.read_text(encoding="utf-8", errors="ignore")
-        if not text.strip():
-            continue
-        ids = tag_ids(IMPLEMENTS_RE, text)
-        for i in ids:
-            if rel(root, p) not in model.implements[i]:
-                model.implements[i].append(rel(root, p))
-        if not ids:
-            (model.exempt_files if EXEMPT_RE.search(text) else model.orphan_files).append(rel(root, p))
-
-    for p in iter_files(root / "tests"):
-        text = p.read_text(encoding="utf-8", errors="ignore")
-        for i in tag_ids(TEST_TAG_RE, text):
-            if rel(root, p) not in model.tests[i]:
-                model.tests[i].append(rel(root, p))
+    styles = trace_config(model)
+    scan_code(model, styles, source=True)
+    scan_code(model, styles, source=False)
     return model
 
 
@@ -879,6 +961,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps({
             "gate": args.gate, "phase": args.phase, "scope": args.scope,
+            "inventory": {"sources": model.source_files, "exemptions": model.exempt_files,
+                          "assets": model.assets, "tagged_tests": model.tests,
+                          "other_test_files": model.unclassified_tests},
             "check": "component" if args.scope else args.phase, "pass": not errors, "counts": counts,
             "errors": [i.__dict__ for i in errors], "warnings": [i.__dict__ for i in warnings],
         }, indent=2))

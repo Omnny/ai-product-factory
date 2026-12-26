@@ -8,6 +8,7 @@
 - **Coverage source set:** <complete component files, or all src/ for aggregate G5>
 - **Date:** <ISO date>
 - **Command(s):** `<from toolchain.md>`
+- **Aggregate execution evidence:** <original discovery and outcome reports, normalized run and coverage files, verify_run command and result, or component-only>
 - **Environment:** <OS, runtime versions, relevant config>
 
 ## Summary

@@ -150,3 +150,91 @@ The checker follows the derivation graph to verify that evidence IDs are relevan
 `factory/memory.md` is a condensed summary of existing records. The Memory Agent cites their IDs, paths, revisions, and tests without defining new trace items or introducing a memory stage. The checker does not parse this summary as specifications or acceptance verdicts. Current stage artifacts remain authoritative even when memory contains an earlier version of an item.
 
 A fixed bug links its original condition and confirmed cause to an automated regression guard in its defect record. Product regression tests use the existing UT/IT/ST/AT IDs and tags. Factory-tooling checks use executable test names and paths. Before/after results and source revisions are verified by the orchestrator, then summarized in memory; trace links alone do not prove that the regression ran or that the fix prevents the original failure.
+
+## Source and automation inventory
+
+The checker scans nonempty code under `src/` and code under `tests/`.
+Use a standalone line comment starting with the tag, followed by one or
+more complete IDs separated by commas or spaces. Put explanations on a
+different line. Python uses the tokenizer and also accepts trailing comments.
+Other languages use the configured line marker. This is a line convention,
+so keep examples out of multiline strings. Check language-specific semantics
+in the runner adapter. Generated code needs a reason on the same line as
+`@trace-exempt`. An exemption does not remove the file from coverage.
+
+Use the `inventory` in `trace_check --json` to review sources, tagged tests,
+other test files, assets and exemption reasons. Dependency and build
+directories in `SKIP_DIRS` are reserved for generated output. Test fixture
+directories named `fixtures` and `__fixtures__`, documentation and data
+files do not supply test tags. Unknown nonempty source types fail. For
+additional code extensions or reviewed static assets the Architecture Agent
+can provide `factory/architecture/trace-config.json` alongside the toolchain.
+
+```json
+{
+  "comment_styles": {".custom": ";"},
+  "assets": {"src/logo.svg": "Static artwork used by the header"}
+}
+```
+
+Map a lowercase extension to a standalone line marker from `#`, `//`, `--`,
+`;` or `%`. Assets require exact repository-relative paths and individual
+reasons. Known code extensions cannot be reclassified as assets.
+
+## Checking product test results
+
+Trace output describes structural links. For each aggregate execution gate
+G5–G8, run the product commands and check their machine-readable results
+separately. For example, at G5 run the following from the workspace root.
+
+```sh
+python3 scripts/verify_run.py --gate unit --run reports/run.json --coverage reports/coverage.json
+```
+
+Use `unit`, `integration`, `system` or `acceptance`. Include the complete
+set of invocations from unit through the chosen level, including slow unit
+cases. Filter higher levels out of the combined export. Use the test
+runner's discovery hook for `collected` and its execution events for
+`results`. Retain all collected invocations, including ones with missing
+tags, skips or failures. Generating either list from the specification or
+from the other list defeats this check. Here is a minimal example for a
+single unit case.
+
+```json
+{
+  "collected": [
+    {"id": "math.test_sum[positive]", "file": "tests/unit/test_math.py", "cases": ["UT-001"]}
+  ],
+  "results": [
+    {"id": "math.test_sum[positive]", "status": "passed"}
+  ]
+}
+```
+
+Each invocation needs a unique ID. Parameterized invocations may share a
+case. The adapter must obtain the case IDs from each actual test, including
+parameter IDs when applicable. Every collected invocation must pass, and
+each file/case pair in the trace model must be represented. Unexpected,
+skipped, duplicated or missing invocations fail the check.
+
+Supply the global unit coverage JSON from `coverage json` after measuring
+with `--branch --source=src`, or normalize another tool's output to this
+shape. Use repository-relative paths and integer counts.
+
+```json
+{
+  "meta": {"branch_coverage": true},
+  "files": {
+    "src/math.py": {
+      "summary": {"num_statements": 4, "covered_lines": 4, "num_branches": 2, "covered_branches": 2}
+    }
+  }
+}
+```
+
+The check reads files without regenerating the matrix. It verifies complete
+coverage counts for every inventoried source. The orchestrator must still
+re-run the commands, check the adapter and original reports, confirm the
+tested revision, review exclusions against decisions and apply the full
+gate checklist. A normalized export alone cannot prove provenance or
+assertion quality.

@@ -45,6 +45,11 @@ Each V-model stage has one gate (G1–G8). The agent responsible for the stage c
 - [ ] No TODOs, stubs, or placeholder behavior in delivered code
 - [ ] No secrets or credentials in source
 
+## Execution evidence for aggregate G5–G8
+
+- [ ] Run the toolchain's discovery and result export and `python3 scripts/verify_run.py --gate <level> --run <run.json> --coverage <coverage.json>` for each aggregate execution gate. Record the result and raw report paths. Include every level through this gate. Verify any slow units separately if the fast command excludes them. See [the report format](traceability.md#checking-product-test-results).
+- [ ] Confirm that the runner export matches the original discovery, outcomes and build. Review the source inventory, exemptions, coverage exclusions and asset declarations. Component checks still use the component's own selectors.
+
 ## G5 — Unit Testing (verifies Implementation)
 - [ ] Mechanical: `trace_check --gate unit` passes
 - [ ] The fast suite passed: all UT pass, with **100% line and 100% branch coverage** of `src/`. Every exclusion is backed by an accepted `DEC-###`

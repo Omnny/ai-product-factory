@@ -43,6 +43,7 @@ You decide **how the system is structured**: which components exist, what each i
    - component unit commands with complete source-file sets and exact test selectors, plus global unit tests **with line and branch coverage and a fail-under threshold of 100%**
    - integration tests, system tests, acceptance tests, and a command to run or start the product
    - a **fast suite** and a **slow suite**, as defined in `AGENTS.md`. The fast command is the unit command plus any in-process integration tests you list, minus any slow unit tests you list. The slow command runs the fast suite, then integration, system, and acceptance, in that order. The fast suite must stay much faster than the slow suite
+   - runner discovery, result export and aggregate verification commands using `scripts/verify_run.py` as documented in `docs/traceability.md`. List added comment styles and reviewed assets in `factory/architecture/trace-config.json` if needed
    - the coverage report location and how coverage exclusions are expressed
    - how the test directories (`tests/unit`, `tests/integration`, `tests/system`, `tests/acceptance`) are selected by each command, with zero collection failing after a level has automation; only pre-automation higher levels may be deferred, and G8 permits no deferrals
 7. **Self-review** against G2 and run `python3 scripts/trace_check.py --gate architecture`.

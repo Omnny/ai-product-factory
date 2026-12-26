@@ -960,6 +960,64 @@ class TraceCheckTest(unittest.TestCase):
         self.assertEqual(result["regression"]["AT"], ["AT-001", "AT-002"])
         self.assertNotIn("AT", result["impact"])
 
+    def test_source_inventory_and_exemption_reasons(self):
+        for name, body in [
+            ("worker.mts", "export const x = 1"),
+            ("unknown.xyz", "behavior"),
+            ("tool.py", "# @trace-exempt   \nprint(1)"),
+            ("tool.py", "x = '# @trace-exempt generated'"),
+            ("tool.py", "x = '''\n# @implements DES-001\n'''"),
+            ("tool.py", "# @implements DES-001extra"),
+            ("tool.py", "# @implements DES-001, DES-02"),
+            ("tool.ts", 'const tag = "// @implements DES-002";'),
+            (".helper.py", "print(1)"),
+        ]:
+            with self.subTest(name=name, body=body):
+                code, result = self.run_check({**VALID, "src/" + name: body}, "--gate", "implementation")
+                self.assertEqual(code, 1)
+                self.assertIn("src/" + name, [issue["where"] for issue in result["errors"]])
+
+    def test_mixed_languages_and_reviewed_assets(self):
+        files = {**VALID, "src/shim.mts": "// @implements DES-001\nexport const x = 1",
+                 "src/generated.py": "# @trace-exempt generated bindings\n",
+                 "src/entry.custom": "; @implements DES-002",
+                 "src/logo.svg": "<svg/>",
+                 "factory/architecture/trace-config.json": json.dumps({
+                     "comment_styles": {".custom": ";"},
+                     "assets": {"src/logo.svg": "Static artwork"},
+                 })}
+        code, result = self.run_check(files)
+        self.assertEqual(code, 0, self.messages(result))
+        self.assertIn("src/shim.mts", result["inventory"]["sources"])
+        self.assertIn("src/entry.custom", result["inventory"]["sources"])
+        self.assertEqual(result["inventory"]["exemptions"], {"src/generated.py": "generated bindings"})
+        self.assertEqual(result["inventory"]["assets"], {"src/logo.svg": "Static artwork"})
+        files["factory/architecture/trace-config.json"] = '{"assets":{"src/cli.py":"oops"}}'
+        self.assertEqual(self.run_check(files, "--gate", "architecture")[0], 1)
+
+    def test_tags_must_come_from_test_code(self):
+        for path, body in [
+            ("README.md", "Example @test AT-001"),
+            ("fixtures/sample.py", "# @test AT-001"),
+            ("test_acc.py", 'note = "# @test AT-001"'),
+            ("test_acc.py", "# @test AT-001typo"),
+            ("test_acc.py", "# @test AT-001, AT-02"),
+        ]:
+            with self.subTest(path=path, body=body):
+                files = dict(VALID)
+                del files["tests/acceptance/test_acc.py"]
+                files["tests/acceptance/" + path] = body
+                code, result = self.run_check(files)
+                self.assertEqual(code, 1)
+                self.assertIn("AT-001 has no automated test", self.messages(result))
+
+    def test_bad_tag_cannot_hide_beside_valid_tag(self):
+        files = dict(VALID)
+        files["tests/unit/test_units.py"] += "# @test UT-001oops\n"
+        code, result = self.run_check(files, "--gate", "unit")
+        self.assertEqual(code, 1)
+        self.assertIn("Malformed @test", self.messages(result))
+
 
 if __name__ == "__main__":
     unittest.main()

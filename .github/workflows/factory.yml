@@ -19,6 +19,6 @@ jobs:
       - name: Discover and run factory tests
         run: |
           python -c "import unittest, sys; sys.exit(0 if unittest.defaultTestLoader.discover('scripts', 'test_*.py').countTestCases() else 'No factory tests collected')"
-          python -m coverage run --branch --include='*/scripts/trace_check.py' -m unittest discover -v -s scripts -p 'test_*.py'
+          python -m coverage run --branch --include='*/scripts/trace_check.py,*/scripts/verify_run.py' -m unittest discover -v -s scripts -p 'test_*.py'
       - name: Report line and branch coverage
         run: python -m coverage report --show-missing
